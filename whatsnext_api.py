@@ -26,6 +26,17 @@ MAX_TEXT_CHARS = 300
 RADIUS_MILES = {'quarter_mile': 0.25, 'half_mile': 0.5, '1_mile': 1.0, '5_miles': 5.0,
                 '10_miles': 10.0, '25_miles': 25.0}
 
+def radius_covering(miles: float | None) -> str | None:
+    """The smallest radius bucket that reaches a venue `miles` away (with a little
+    slack for rounding), or None if it's beyond the largest bucket."""
+    if miles is None:
+        return None
+    for name, limit in sorted(RADIUS_MILES.items(), key=lambda kv: kv[1]):
+        if miles + 0.05 <= limit:
+            return name
+    return None
+
+
 _CONTROL_CHARS_RE = re.compile(r'[\x00-\x08\x0b-\x1f\x7f]')
 _WHITESPACE_RE = re.compile(r'\s+')
 
@@ -85,6 +96,10 @@ def shape_venue(row: dict, latitude: float, longitude: float) -> dict:
     distance = None
     if loc.get('latitude') is not None and loc.get('longitude') is not None:
         distance = round(_miles_between(latitude, longitude, loc['latitude'], loc['longitude']), 2)
+    elif isinstance(row.get('distance_miles'), (int, float)):
+        # /venues/browse stopped sending coordinates (2026-12); it measures from the
+        # latitude/longitude we passed it instead.
+        distance = round(float(row['distance_miles']), 2)
     city = ', '.join(p for p in (row.get('address_locality'), row.get('address_region')) if p)
     return {
         'venue': clean_text(row.get('name'), 120),

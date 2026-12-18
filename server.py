@@ -19,7 +19,7 @@ from mcp.types import ToolAnnotations
 
 from guard import GLOBAL_PER_HOUR, GuardMiddleware
 from telemetry import instrument
-from whatsnext_api import UpstreamError, WhatsNextApi, clean_text, shape_beer, shape_venue
+from whatsnext_api import UpstreamError, WhatsNextApi, clean_text, radius_covering, shape_beer, shape_venue
 
 logging.basicConfig(level=logging.INFO, format='%(levelname)s %(name)s %(message)s')
 for noisy in ('mcp', 'uvicorn.access', 'httpx', 'azure'):
@@ -111,23 +111,30 @@ async def venue_taplist(venue: str, latitude: float, longitude: float) -> dict[s
     # /taplist's venueName filter matches whole names only, so resolve the
     # (possibly partial) name with the venue search first.
     found = await _upstream(api.browse_venues(latitude=latitude, longitude=longitude, search=name))
-    candidates = []
-    for v in found.get('venues', []):
-        loc = (v.get('places_data') or {}).get('location') or {}
-        if v.get('name') and v.get('slug') and loc.get('latitude') is not None and loc.get('longitude') is not None:
-            candidates.append((v, loc, shape_venue(v, latitude, longitude)))
+    candidates = [(v, shape_venue(v, latitude, longitude))
+                  for v in found.get('venues', []) if v.get('name') and v.get('slug')]
     if not candidates:
         return {'venue': None, 'beers': [], 'note': f'No venue matching "{name}". Try find_venues.'}
-    candidates.sort(key=lambda c: (c[0]['name'].casefold() != name.casefold(), c[2]['distance_miles'] or 0))
-    chosen, loc, shaped = candidates[0]
+    candidates.sort(key=lambda c: (c[0]['name'].casefold() != name.casefold(),
+                                   c[1]['distance_miles'] is None, c[1]['distance_miles'] or 0))
+    chosen, shaped = candidates[0]
+    others = [c[1]['venue'] for c in candidates[1:11]]
 
-    # Fetch at the venue's own coordinates and keep only its rows, so a
-    # same-named venue elsewhere can't mix in.
+    # /venues/browse no longer sends venue coordinates, so fetch from the caller's
+    # location with a radius that just reaches the venue, and keep only its rows
+    # (by slug), so a same-named venue elsewhere can't mix in.
+    radius = radius_covering(shaped['distance_miles'])
+    if radius is None:
+        return {'venue': shaped['venue'], 'distance_miles': shaped['distance_miles'],
+                'venue_url': shaped['venue_url'], 'beers': [], 'other_matches': others,
+                'note': 'This venue is too far from the given latitude/longitude to list its taps. '
+                        'Pass coordinates near the venue (its city is close enough).'}
     data = await _upstream(api.taplist(
-        latitude=loc['latitude'], longitude=loc['longitude'], radius='quarter_mile', limit=100,
-        venue=chosen['name'],
+        latitude=latitude, longitude=longitude, radius=radius, limit=100, venue=chosen['name'],
     ))
     mine = [r for r in data.get('beers', []) if r.get('venue_slug') == chosen['slug']]
+    if not shaped['address'] and mine:
+        shaped['address'] = clean_text(mine[0].get('venue_address'), 160)
     beers = [shape_beer(r) for r in mine[:MAX_VENUE_TAPLIST]]
     for b in beers:
         for k in ('venue', 'venue_address', 'venue_url', 'distance_miles'):
@@ -139,7 +146,7 @@ async def venue_taplist(venue: str, latitude: float, longitude: float) -> dict[s
         'venue_url': shaped['venue_url'],
         'beer_count': len(mine),
         'beers': beers,
-        'other_matches': [c[2]['venue'] for c in candidates[1:11]],
+        'other_matches': others,
     }
     if not beers:
         result['note'] = 'What\'s Next tracks this venue but has no beers on tap listed for it right now.'

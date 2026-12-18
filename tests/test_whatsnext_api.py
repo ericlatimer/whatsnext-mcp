@@ -2,7 +2,7 @@ import asyncio
 
 import httpx
 
-from whatsnext_api import WhatsNextApi, clean_text, shape_beer, shape_venue
+from whatsnext_api import WhatsNextApi, clean_text, radius_covering, shape_beer, shape_venue
 
 ROW = {
     'raw_beer_name': 'fresh junior', 'canonical_beer_name': 'Fresh Hop Junior (2026)',
@@ -50,6 +50,23 @@ def test_shape_venue_computes_distance():
     out = shape_venue(v, 47.6505, -122.3493)
     assert out['city'] == 'Seattle, WA'
     assert 0.8 < out['distance_miles'] < 1.1
+
+
+def test_shape_venue_falls_back_to_api_distance():
+    # /venues/browse no longer sends coordinates; it measures from the location we passed.
+    v = {'name': 'Holy Mountain Brewing Company', 'slug': 'holy-mountain-brewing-company',
+         'places_data': {'utcOffsetMinutes': -480}, 'distance_miles': 1.784}
+    out = shape_venue(v, 47.6505, -122.35)
+    assert out['distance_miles'] == 1.78 and out['address'] is None
+
+
+def test_radius_covering_picks_smallest_bucket_that_reaches():
+    assert radius_covering(0.1) == 'quarter_mile'
+    assert radius_covering(0.24) == 'half_mile'  # slack for rounding at the edge
+    assert radius_covering(1.78) == '5_miles'
+    assert radius_covering(24.0) == '25_miles'
+    assert radius_covering(30.0) is None
+    assert radius_covering(None) is None
 
 
 def test_cache_serves_repeat_calls_within_ttl():
